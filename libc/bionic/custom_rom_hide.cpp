@@ -73,7 +73,30 @@ static const PrefixEntry kDirParents[] = {
     PE("/vendor"), PE("/vendor/etc"),
     PE("/odm"), PE("/odm/etc"),
     PE("/etc"),
-    PE("/sdcard"), PE("/data/media/0"),
+    PE("/sdcard"), PE("/data/media/0"), PE("/storage/emulated/0"),
+    { nullptr, 0 }
+};
+
+static const PrefixEntry kSdcardRoots[] = {
+    PE("/sdcard"),
+    PE("/data/media/0"),
+    PE("/storage/emulated/0"),
+    { nullptr, 0 }
+};
+
+static const char* const kModToolSdcardEntries[] = {
+    "MT2", "NP", "xinhao", ".OShin", "1.h", "Download/advanced", nullptr
+};
+
+static const PrefixEntry kModToolSdcardExemptCallers[] = {
+    PE("bin.mt."),
+    PE("com.wn.app.np"),
+    PE("com.suqi8.oshin"),
+    PE("com.android.documentsui"),
+    PE("com.google.android.apps.nbu.files"),
+    PE("com.android.providers.media"),
+    PE("com.mi.android.globalFileexplorer"),
+    PE("ru.zdevs.zarchiver"),
     { nullptr, 0 }
 };
 
@@ -484,6 +507,46 @@ static bool is_rom_overlay(const char* path) {
     return basename_is_rom_artifact(base) || name_has_rom_keyword(base);
 }
 
+static bool is_mod_tool_sdcard_exempt_process() {
+    static _Atomic(pid_t) cached_pid = -1;
+    static _Atomic(bool) cached_result = false;
+    pid_t pid = getpid();
+    if (atomic_load_explicit(&cached_pid, memory_order_acquire) == pid) {
+        return atomic_load_explicit(&cached_result, memory_order_relaxed);
+    }
+    bool exempt = false;
+    char name[256];
+    if (read_cmdline_name(name, sizeof(name)) && name[0] != '\0') {
+        for (const PrefixEntry* p = kModToolSdcardExemptCallers; p->str; ++p) {
+            if (strncmp(name, p->str, p->len) == 0) {
+                exempt = true;
+                break;
+            }
+        }
+    }
+    atomic_store_explicit(&cached_result, exempt, memory_order_relaxed);
+    atomic_store_explicit(&cached_pid, pid, memory_order_release);
+    return exempt;
+}
+
+static bool is_mod_tool_sdcard_path(const char* path) {
+    const char* rest = nullptr;
+    for (const PrefixEntry* root = kSdcardRoots; root->str; ++root) {
+        if (strncmp(path, root->str, root->len) == 0 && path[root->len] == '/') {
+            rest = path + root->len + 1;
+            break;
+        }
+    }
+    if (!rest || rest[0] == '\0') return false;
+    for (const char* const* entry = kModToolSdcardEntries; *entry; ++entry) {
+        size_t elen = strlen(*entry);
+        if (strncmp(rest, *entry, elen) == 0 && (rest[elen] == '\0' || rest[elen] == '/')) {
+            return !is_mod_tool_sdcard_exempt_process();
+        }
+    }
+    return false;
+}
+
 static bool is_blocked_dir(const char* path) {
     const char* base = path_basename(path);
 
@@ -515,6 +578,7 @@ static bool is_rom_path(const char* path) {
     }
 
     if (is_blocked_dir(clean)) return true;
+    if (is_mod_tool_sdcard_path(clean)) return true;
     if (is_rom_framework_artifact(clean)) return true;
     return false;
 }
